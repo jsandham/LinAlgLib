@@ -95,14 +95,7 @@ namespace linalg
                                         T* __restrict__ w,
                                         T* __restrict__ v,
                                         T* __restrict__ mt,
-                                        int* __restrict__ pivot_mask,
-                                        T* __restrict__ s_coeff1,
-                                        T* __restrict__ s_coeff2,
-                                        T* __restrict__ s_coeff3,
-                                        T* __restrict__ s_coeff4,
-                                        T* __restrict__ s_coeff5,
-                                        T* __restrict__ s_mt,
-                                        int* __restrict__ s_pivot_mask)
+                                        int* __restrict__ pivot_mask)
     {
         ROUTINE_TRACE("launch_solve_fused_wvmt");
 
@@ -118,14 +111,7 @@ namespace linalg
                                                                        w,
                                                                        v,
                                                                        mt,
-                                                                       pivot_mask,
-                                                                       s_coeff1,
-                                                                       s_coeff2,
-                                                                       s_coeff3,
-                                                                       s_coeff4,
-                                                                       s_coeff5,
-                                                                       s_mt,
-                                                                       s_pivot_mask);
+                                                                       pivot_mask);
         CHECK_CUDA_LAUNCH_ERROR();
     }
 
@@ -141,13 +127,6 @@ namespace linalg
                                     const T* __restrict__ v,
                                     const T* __restrict__ mt,
                                     const int* __restrict__ mask,
-                                    const T* __restrict__ s_coeff1,
-                                    const T* __restrict__ s_coeff2,
-                                    const T* __restrict__ s_coeff3,
-                                    const T* __restrict__ s_coeff4,
-                                    const T* __restrict__ s_coeff5,
-                                    const T* __restrict__ s_mt,
-                                    const int* __restrict__ s_mask,
                                     const T* __restrict__ B,
                                     T* __restrict__ X)
     {
@@ -163,13 +142,6 @@ namespace linalg
                                                                                   v,
                                                                                   mt,
                                                                                   mask,
-                                                                                  s_coeff1,
-                                                                                  s_coeff2,
-                                                                                  s_coeff3,
-                                                                                  s_coeff4,
-                                                                                  s_coeff5,
-                                                                                  s_mt,
-                                                                                  s_mask,
                                                                                   B,
                                                                                   X);
         CHECK_CUDA_LAUNCH_ERROR();
@@ -224,15 +196,6 @@ namespace linalg
 
         constexpr int S_SIZE = 2 * BLOCKSIZE;
 
-        T* s_coeff1 = scratch + 8 * BLOCKSIZE * BLOCKDIM + 0 * S_SIZE;
-        T* s_coeff2 = scratch + 8 * BLOCKSIZE * BLOCKDIM + 1 * S_SIZE;
-        T* s_coeff3 = scratch + 8 * BLOCKSIZE * BLOCKDIM + 2 * S_SIZE;
-        T* s_coeff4 = scratch + 8 * BLOCKSIZE * BLOCKDIM + 3 * S_SIZE;
-        T* s_coeff5 = scratch + 8 * BLOCKSIZE * BLOCKDIM + 4 * S_SIZE;
-        T* s_mt     = scratch + 8 * BLOCKSIZE * BLOCKDIM + 5 * S_SIZE;
-
-        int* s_mask = mask + 32;
-
         CHECK_CUDA(cudaMemset(w, 0, sizeof(T) * BLOCKSIZE * BLOCKDIM));
         CHECK_CUDA(cudaMemset(v, 0, sizeof(T) * BLOCKSIZE * BLOCKDIM));
         // CHECK_CUDA(cudaMemset(scratch, 0, sizeof(T) * 8 * BLOCKSIZE * BLOCKDIM));
@@ -249,14 +212,7 @@ namespace linalg
                                                      w,
                                                      v,
                                                      mt,
-                                                     mask,
-                                                     s_coeff1,
-                                                     s_coeff2,
-                                                     s_coeff3,
-                                                     s_coeff4,
-                                                     s_coeff5,
-                                                     s_mt,
-                                                     s_mask);
+                                                     mask);
 
         if(n < 500)
         {
@@ -273,13 +229,6 @@ namespace linalg
                                                         v,
                                                         mt,
                                                         mask,
-                                                        s_coeff1,
-                                                        s_coeff2,
-                                                        s_coeff3,
-                                                        s_coeff4,
-                                                        s_coeff5,
-                                                        s_mt,
-                                                        s_mask,
                                                         B,
                                                         X);
         }
@@ -299,13 +248,6 @@ namespace linalg
                                                         v,
                                                         mt,
                                                         mask,
-                                                        s_coeff1,
-                                                        s_coeff2,
-                                                        s_coeff3,
-                                                        s_coeff4,
-                                                        s_coeff5,
-                                                        s_mt,
-                                                        s_mask,
                                                         B,
                                                         X);
 
@@ -322,13 +264,6 @@ namespace linalg
                                                             v,
                                                             mt,
                                                             mask,
-                                                            s_coeff1,
-                                                            s_coeff2,
-                                                            s_coeff3,
-                                                            s_coeff4,
-                                                            s_coeff5,
-                                                            s_mt,
-                                                            s_mask,
                                                             B + m * nn,
                                                             X + m * nn);
             }
@@ -370,7 +305,233 @@ void linalg::tridiagonal_spike_solver_small(int      m,
         {256, tridiagonal_spike_solver_fused<32, 8>},
         {512, tridiagonal_spike_solver_fused<32, 16>},
         {1024, tridiagonal_spike_solver_fused<32, 32>},
+        {2048, tridiagonal_spike_solver_fused<64, 32>},
     };
+
+
+
+
+    // // test code for debugging
+    // {
+    //     // 1  0  vt 0  0  0  0  0
+    //     // 0  1  vb 0  0  0  0  0
+    //     // 0  wt 1  0  vt 0  0  0
+    //     // 0  wb 0  1  vb 0  0  0
+    //     // 0  0  0  wt 1  0  vt 0
+    //     // 0  0  0  wb 0  1  vb 0
+    //     // 0  0  0  0  0  wt 1  0
+    //     // 0  0  0  0  0  wb 0  1
+
+    //     constexpr int BLOCKSIZE = 8;
+    //     constexpr int BLOCKDIM = 8;
+    //     constexpr int NCOLS = 1;
+
+    //     int m = BLOCKSIZE * BLOCKDIM;
+    //     int n = NCOLS;
+
+    //     // 1  0  2  0  0  0  0  0
+    //     // 0  1  2  0  0  0  0  0
+    //     // 0  7  1  0  3  0  0  0
+    //     // 0  7  0  1  3  0  0  0
+    //     // 0  0  0  8  1  0  4  0
+    //     // 0  0  0  8  0  1  4  0
+    //     // 0  0  0  0  0  9  1  0
+    //     // 0  0  0  0  0  9  0  1
+    //     std::vector<T> hw(BLOCKSIZE * BLOCKDIM, 0);
+    //     std::vector<T> hv(BLOCKSIZE * BLOCKDIM, 0);
+    //     std::vector<T> hB(BLOCKSIZE * BLOCKDIM * NCOLS, 1);
+    //     std::vector<T> hX(BLOCKSIZE * BLOCKDIM * NCOLS, 0);
+
+    //     for(int i = 0; i < BLOCKDIM; i++)
+    //     {
+    //         for(int j = 0; j < BLOCKSIZE; j++)
+    //         {
+    //             int idx = i * BLOCKSIZE + j;
+    //             if(j < BLOCKSIZE - 1)
+    //             {
+    //                 hv[idx] = j + 2;
+    //             }
+    //             else
+    //             {
+    //                 hv[idx] = 0;
+    //             }
+
+    //             if(j > 0)
+    //             {
+    //                 hw[idx] = j + 6;
+    //             }
+    //             else
+    //             {
+    //                 hw[idx] = 0;
+    //             }
+    //         }
+    //     }
+
+    //     std::cout << "hv" << std::endl;
+    //     for(size_t i = 0; i < hv.size(); i++)
+    //     {
+    //         std::cout << hv[i] << " ";
+    //     }
+    //     std::cout << "" << std::endl;
+
+    //     std::cout << "hw" << std::endl;
+    //     for(size_t i = 0; i < hw.size(); i++)
+    //     {
+    //         std::cout << hw[i] << " ";
+    //     }
+    //     std::cout << "" << std::endl;
+
+    //     T* dw = nullptr;
+    //     T* dv = nullptr;
+    //     T* dB = nullptr;
+    //     T* dX = nullptr;
+    //     CHECK_CUDA(cudaMalloc((void**)&dw, sizeof(T) * BLOCKSIZE * BLOCKDIM));
+    //     CHECK_CUDA(cudaMalloc((void**)&dv, sizeof(T) * BLOCKSIZE * BLOCKDIM));
+    //     CHECK_CUDA(cudaMalloc((void**)&dB, sizeof(T) * BLOCKSIZE * BLOCKDIM * NCOLS));
+    //     CHECK_CUDA(cudaMalloc((void**)&dX, sizeof(T) * BLOCKSIZE * BLOCKDIM * NCOLS));
+
+    //     CHECK_CUDA(cudaMemcpy(dw, hw.data(), sizeof(T) * BLOCKSIZE * BLOCKDIM, cudaMemcpyHostToDevice));
+    //     CHECK_CUDA(cudaMemcpy(dv, hv.data(), sizeof(T) * BLOCKSIZE * BLOCKDIM, cudaMemcpyHostToDevice));
+    //     CHECK_CUDA(cudaMemcpy(dB, hB.data(), sizeof(T) * BLOCKSIZE * BLOCKDIM * NCOLS, cudaMemcpyHostToDevice));
+    //     CHECK_CUDA(cudaMemcpy(dX, hX.data(), sizeof(T) * BLOCKSIZE * BLOCKDIM * NCOLS, cudaMemcpyHostToDevice));
+
+
+
+    //     T* shared_w = nullptr;
+    //     T* shared_v = nullptr;
+    //     T* shared_rhs = nullptr;
+    //     CHECK_CUDA(cudaMalloc((void**)&shared_w, sizeof(T) * 2 *BLOCKSIZE));
+    //     CHECK_CUDA(cudaMalloc((void**)&shared_v, sizeof(T) * 2 *BLOCKSIZE));
+    //     CHECK_CUDA(cudaMalloc((void**)&shared_rhs, sizeof(T) * 2 *BLOCKSIZE * NCOLS));
+
+
+    //     reduced_system_solver_kernel<BLOCKSIZE, BLOCKDIM, NCOLS><<<1, BLOCKSIZE>>>(m,
+    //         dw,
+    //         dv,
+    //         dB,
+    //         dX,
+    //         shared_w,
+    //         shared_v,
+    //         shared_rhs);
+    //     CHECK_CUDA_LAUNCH_ERROR();
+
+    //     std::vector<T> hshared_w(2 * BLOCKSIZE, 0);
+    //     std::vector<T> hshared_v(2 * BLOCKSIZE, 0);
+    //     std::vector<T> hshared_rhs(2 * BLOCKSIZE * NCOLS, 0);
+
+    //     CHECK_CUDA(cudaMemcpy(hshared_w.data(), shared_w, sizeof(T) * 2 * BLOCKSIZE, cudaMemcpyDeviceToHost));
+    //     CHECK_CUDA(cudaMemcpy(hshared_v.data(), shared_v, sizeof(T) * 2 * BLOCKSIZE, cudaMemcpyDeviceToHost));
+    //     CHECK_CUDA(cudaMemcpy(hshared_rhs.data(), shared_rhs, sizeof(T) * 2 * BLOCKSIZE * NCOLS, cudaMemcpyDeviceToHost));
+
+    //     std::cout << "hshared_v" << std::endl;
+    //     for(size_t i = 0; i < hshared_v.size(); i++)
+    //     {
+    //         std::cout << hshared_v[i] << " ";
+    //     }
+    //     std::cout << "" << std::endl;
+
+    //     std::cout << "hshared_w" << std::endl;
+    //     for(size_t i = 0; i < hshared_w.size(); i++)
+    //     {
+    //         std::cout << hshared_w[i] << " ";
+    //     }
+    //     std::cout << "" << std::endl;
+
+    //     std::cout << "hshared_rhs" << std::endl;
+    //     for(size_t i = 0; i < hshared_rhs.size(); i++)
+    //     {
+    //         std::cout << hshared_rhs[i] << " ";
+    //     }
+    //     std::cout << "" << std::endl;
+
+
+    //     CHECK_CUDA(cudaMemcpy(hX.data(), dX, sizeof(T) * BLOCKSIZE * BLOCKDIM, cudaMemcpyDeviceToHost));
+
+    //     std::cout << "hX" << std::endl;
+    //     for(size_t i = 0; i < hX.size(); i++)
+    //     {
+    //         std::cout << hX[i] << " ";
+    //     }
+    //     std::cout << "" << std::endl;
+
+    //     std::vector<T> hsolution(2 * BLOCKSIZE, 0);
+
+    //     for(int i = 0; i < BLOCKSIZE; i++)
+    //     {
+    //         hsolution[2 * i + 0] = hX[i * BLOCKDIM + 0];
+    //         hsolution[2 * i + 1] = hX[i * BLOCKDIM + BLOCKDIM - 1];
+    //     }
+
+    //     std::cout << "hsolution" << std::endl;
+    //     for(size_t i = 0; i < hsolution.size(); i++)
+    //     {
+    //         std::cout << hsolution[i] << " ";
+    //     }
+    //     std::cout << "" << std::endl;
+
+    //     // Write matrix we are looking to solve as a dense matrix in row order
+    //     // 1  0  2  0  0  0  0  0
+    //     // 0  1  2  0  0  0  0  0
+    //     // 0  7  1  0  3  0  0  0
+    //     // 0  7  0  1  3  0  0  0
+    //     // 0  0  0  8  1  0  4  0
+    //     // 0  0  0  8  0  1  4  0
+    //     // 0  0  0  0  0  9  1  0
+    //     // 0  0  0  0  0  9  0  1
+    //     // std::vector<T> hA = {1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //     //                     0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //     //                     0.0, 7.0, 1.0, 0.0, 3.0, 0.0, 0.0, 0.0,
+    //     //                     0.0, 7.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0,
+    //     //                     0.0, 0.0, 0.0, 8.0, 1.0, 0.0, 4.0, 0.0,
+    //     //                     0.0, 0.0, 0.0, 8.0, 0.0, 1.0, 4.0, 0.0,
+    //     //                     0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 1.0, 0.0,
+    //     //                     0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 0.0, 1.0};
+    //     std::vector<T> hA = {1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //                          0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //                          0.0, 7.0, 1.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //                          0.0, 7.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //                          0.0, 0.0, 0.0, 8.0, 1.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //                          0.0, 0.0, 0.0, 8.0, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //                          0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 1.0, 0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //                          0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 0.0, 1.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 1.0, 0.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 1.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    //                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 11.0, 1.0, 0.0, 7.0, 0.0, 0.0, 0.0,
+    //                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 11.0, 0.0, 1.0, 7.0, 0.0, 0.0, 0.0,
+    //                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 12.0, 1.0, 0.0, 8.0, 0.0,
+    //                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 12.0, 0.0, 1.0, 8.0, 0.0,
+    //                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 13.0, 1.0, 0.0,
+    //                          0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 13.0, 0.0, 1.0};
+    //     // Compute matrix product with solution vector to verify that we get the correct result
+    //     std::vector<T> hresult(2 * BLOCKSIZE, 0);
+    //     for(int i = 0; i < 2 * BLOCKSIZE; i++)
+    //     {
+    //         for(int j = 0; j < 2 * BLOCKSIZE; j++)
+    //         {
+    //             hresult[i] += hA[i * 2 * BLOCKSIZE + j] * hsolution[j];
+    //         }
+    //     }
+
+    //     std::cout << "hresult" << std::endl;
+    //     for(size_t i = 0; i < hresult.size(); i++)
+    //     {
+    //         std::cout << hresult[i] << " ";
+    //     }
+    //     std::cout << "" << std::endl;
+
+    //     CHECK_CUDA(cudaFree(dw));
+    //     CHECK_CUDA(cudaFree(dv));
+    //     CHECK_CUDA(cudaFree(dB));
+    //     CHECK_CUDA(cudaFree(dX));
+    // }
+
+
+
+
+
+
+
+
 
     if(m <= 64)
     {

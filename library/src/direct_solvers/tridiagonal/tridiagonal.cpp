@@ -125,7 +125,9 @@ linalg::tridiagonal_solver<T>::tridiagonal_solver(int m, int n, pivoting_strateg
     }
     case pivoting_strategy::partial:
     {
-        constexpr int BLOCKDIM = pivoting_data<T>::block_dim;
+        constexpr int BLOCKSIZE = 256;
+        constexpr int BLOCKDIM  = pivoting_data<T>::block_dim;
+        constexpr int TILE_SIZE = BLOCKSIZE * BLOCKDIM;
 
         int current_m = m;
         for(int level = 0; level < pivoting_data<T>::tridiagonal_max_recursion_levels; level++)
@@ -134,7 +136,7 @@ linalg::tridiagonal_solver<T>::tridiagonal_solver(int m, int n, pivoting_strateg
             // if(current_m <= 2)
             //     break;
 
-            const int m_pad = ((current_m + BLOCKDIM - 1) / BLOCKDIM) * BLOCKDIM;
+            const int m_pad = ((current_m + TILE_SIZE - 1) / TILE_SIZE) * TILE_SIZE;
 
             // For partial pivoting, we would initialize the padded buffers here.
             pivot_data.lower_pad[level].resize(m_pad);
@@ -152,8 +154,9 @@ linalg::tridiagonal_solver<T>::tridiagonal_solver(int m, int n, pivoting_strateg
             pivot_data.S_upper[level].resize(S_size);
             pivot_data.S_B[level].resize(S_size * n);
 
-            pivot_data.scratch[level].resize(32 * 32 * 8 + 2 * 32 * 6);
-            pivot_data.mask[level].resize(32 + 2);
+            // Only used a final level
+            pivot_data.scratch[level].resize(64 * 32 * 8);
+            pivot_data.mask[level].resize(64);
 
             std::cout << "level: " << level << " current_m: " << current_m << " m_pad: " << m_pad
                       << " S_size: " << S_size << std::endl;
