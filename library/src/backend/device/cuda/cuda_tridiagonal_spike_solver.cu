@@ -63,7 +63,7 @@ namespace linalg
     {
         ROUTINE_TRACE("launch_data_marshaling_B_new");
 
-        dim3 grid((m_pad - 1) / (BLOCKSIZE * BLOCKDIM) + 1, n / NCOLS, 1);
+        dim3 grid((m_pad - 1) / (BLOCKSIZE * BLOCKDIM) + 1, (n - 1) / NCOLS + 1, 1);
         dim3 block(BLOCKSIZE, 1, 1);
 
         data_marshaling_B_new_kernel<BLOCKSIZE, BLOCKDIM, NCOLS><<<grid, block>>>(
@@ -80,7 +80,7 @@ namespace linalg
     {
         ROUTINE_TRACE("launch_reverse_data_marshaling_B_new");
 
-        dim3 grid((m_pad - 1) / (BLOCKSIZE * BLOCKDIM) + 1, n / NCOLS, 1);
+        dim3 grid((m_pad - 1) / (BLOCKSIZE * BLOCKDIM) + 1, (n - 1) / NCOLS + 1, 1);
         dim3 block(BLOCKSIZE, 1, 1);
 
         reverse_data_marshaling_B_new_kernel<BLOCKSIZE, BLOCKDIM, NCOLS><<<grid, block>>>(
@@ -548,7 +548,7 @@ void linalg::tridiagonal_spike_solver(int      m,
                                               S_upper[level],
                                               S_B[level]);
 
-    if(s_size <= 1024)
+    if(s_size <= 8192)
     {
         tridiagonal_spike_solver_small(s_size,
                                        n,

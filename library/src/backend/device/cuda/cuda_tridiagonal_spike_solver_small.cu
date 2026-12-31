@@ -99,7 +99,7 @@ namespace linalg
     {
         ROUTINE_TRACE("launch_solve_fused_wvmt");
 
-        solve_fused_wvmt_kernel<BLOCKSIZE, BLOCKDIM><<<1, BLOCKSIZE>>>(m,
+        solve_fused_wvmt_kernel<BLOCKSIZE, BLOCKDIM><<<BLOCKSIZE / 32, 32>>>(m,
                                                                        lower,
                                                                        main,
                                                                        upper,
@@ -112,6 +112,19 @@ namespace linalg
                                                                        v,
                                                                        mt,
                                                                        pivot_mask);
+        // solve_fused_wvmt_kernel<BLOCKSIZE, BLOCKDIM><<<1, BLOCKSIZE>>>(m,
+        //                                                                lower,
+        //                                                                main,
+        //                                                                upper,
+        //                                                                coeff1,
+        //                                                                coeff2,
+        //                                                                coeff3,
+        //                                                                coeff4,
+        //                                                                coeff5,
+        //                                                                w,
+        //                                                                v,
+        //                                                                mt,
+        //                                                                pivot_mask);
         CHECK_CUDA_LAUNCH_ERROR();
     }
 
@@ -194,7 +207,7 @@ namespace linalg
         T* v      = scratch + 6 * BLOCKSIZE * BLOCKDIM;
         T* mt     = scratch + 7 * BLOCKSIZE * BLOCKDIM;
 
-        constexpr int S_SIZE = 2 * BLOCKSIZE;
+        // constexpr int S_SIZE = 2 * BLOCKSIZE;
 
         CHECK_CUDA(cudaMemset(w, 0, sizeof(T) * BLOCKSIZE * BLOCKDIM));
         CHECK_CUDA(cudaMemset(v, 0, sizeof(T) * BLOCKSIZE * BLOCKDIM));
@@ -306,6 +319,8 @@ void linalg::tridiagonal_spike_solver_small(int      m,
         {512, tridiagonal_spike_solver_fused<32, 16>},
         {1024, tridiagonal_spike_solver_fused<32, 32>},
         {2048, tridiagonal_spike_solver_fused<64, 32>},
+        {4096, tridiagonal_spike_solver_fused<128, 32>},
+        {8192, tridiagonal_spike_solver_fused<256, 32>},
     };
 
 
@@ -557,7 +572,7 @@ void linalg::tridiagonal_spike_solver_small(int      m,
         }
         else
         {
-            std::cout << "Error: Dispath for problem size <= 1024 failed." << std::endl;
+            std::cout << "Error: Dispath for problem size <= 8192 failed." << std::endl;
             return;
         }
     }

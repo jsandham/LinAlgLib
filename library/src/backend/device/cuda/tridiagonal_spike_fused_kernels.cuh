@@ -50,40 +50,6 @@ __device__ __forceinline__ int get_pivoting(int mask, int k)
     return ((mask >> k) & 1u) ? 2 : 1;
 }
 
-__device__ __forceinline__ bool is_top_thread(int tid, int stride)
-{
-    const int lane = tid % 16;
-
-    switch(stride)
-    {
-    case 2:
-        return lane == 0 || lane == 4 || lane == 8 || lane == 12;
-    case 4:
-        return lane == 0 || lane == 1 || lane == 2 || lane == 7 || lane == 8 || lane == 9;
-    case 8:
-        return lane >= 0 && lane <= 6;
-    default:
-        return false;
-    }
-}
-
-__device__ __forceinline__ bool is_bottom_thread(int tid, int stride)
-{
-    const int lane = tid % 16;
-
-    switch(stride)
-    {
-    case 2:
-        return lane == 3 || lane == 7 || lane == 11 || lane == 15;
-    case 4:
-        return (lane >= 5 && lane <= 7) || lane >= 13;
-    case 8:
-        return lane == 9 || lane == 10 || (lane >= 12 && lane <= 15);
-    default:
-        return false;
-    }
-}
-
 // Need to store:
 // bk_1 * det
 // ck * det
@@ -109,20 +75,25 @@ __global__ void solve_fused_wvmt_kernel(int m,
                                         int* __restrict__ pivot_mask)
 {
     static_assert(BLOCKDIM >= 2);
+    static_assert(BLOCKDIM <= 32);
     static_assert(BLOCKDIM % 2 == 0);
     static_assert(BLOCKSIZE % 2 == 0);
+    static_assert(BLOCKSIZE >= BLOCKDIM);
 
     const int tid = threadIdx.x;
+    const int bid = blockIdx.x;
 
-    __shared__ T slower[BLOCKSIZE * BLOCKDIM];
-    __shared__ T smain[BLOCKSIZE * BLOCKDIM];
-    __shared__ T supper[BLOCKSIZE * BLOCKDIM];
+    const int gid = 32 * bid + tid;
 
-    for(int i = tid; i < BLOCKSIZE * BLOCKDIM; i += BLOCKSIZE)
+    __shared__ T slower[32 * BLOCKDIM];
+    __shared__ T smain[32 * BLOCKDIM];
+    __shared__ T supper[32 * BLOCKDIM];
+
+    for(int i = tid; i < 32 * BLOCKDIM; i += 32)
     {
-        slower[i] = (i < m) ? lower[i] : static_cast<T>(0);
-        smain[i]  = (i < m) ? main[i] : static_cast<T>(1);
-        supper[i] = (i < m) ? upper[i] : static_cast<T>(0);
+        slower[i] = ((i + 32 * BLOCKDIM * bid) < m) ? lower[i + 32 * BLOCKDIM * bid] : static_cast<T>(0);
+        smain[i]  = ((i + 32 * BLOCKDIM * bid) < m) ? main[i + 32 * BLOCKDIM * bid] : static_cast<T>(1);
+        supper[i] = ((i + 32 * BLOCKDIM * bid) < m) ? upper[i + 32 * BLOCKDIM * bid] : static_cast<T>(0);
     }
 
     __syncthreads();
@@ -130,9 +101,10 @@ __global__ void solve_fused_wvmt_kernel(int m,
     // LBMT solve
     T bk = smain[BLOCKDIM * tid];
 
-    w[tid]                              = slower[BLOCKDIM * tid];
-    v[BLOCKSIZE * (BLOCKDIM - 1) + tid] = supper[BLOCKDIM * tid + (BLOCKDIM - 1)];
+    w[gid]                              = slower[BLOCKDIM * tid];
+    v[BLOCKSIZE * (BLOCKDIM - 1) + gid] = supper[BLOCKDIM * tid + (BLOCKDIM - 1)];
 
+    int local_pivot_mask = 0;
     int k = 0;
     while(k < BLOCKDIM)
     {
@@ -151,22 +123,22 @@ __global__ void solve_fused_wvmt_kernel(int m,
         {
             const T inv_bk = static_cast<T>(1) / bk;
 
-            const T wk = w[BLOCKSIZE * k + tid];
-            const T vk = v[BLOCKSIZE * k + tid];
+            const T wk = w[BLOCKSIZE * k + gid];
+            const T vk = v[BLOCKSIZE * k + gid];
 
-            w[BLOCKSIZE * k + tid]  = wk * inv_bk;
-            v[BLOCKSIZE * k + tid]  = vk * inv_bk;
-            mt[BLOCKSIZE * k + tid] = ck * inv_bk;
+            w[BLOCKSIZE * k + gid]  = wk * inv_bk;
+            v[BLOCKSIZE * k + gid]  = vk * inv_bk;
+            mt[BLOCKSIZE * k + gid] = ck * inv_bk;
 
-            set_pivoting_to_1x1(&pivot_mask[tid], k);
+            set_pivoting_to_1x1(&local_pivot_mask, k);
 
             if(k < (BLOCKDIM - 1))
             {
-                w[BLOCKSIZE * (k + 1) + tid] += -ak_1 * wk * inv_bk;
+                w[BLOCKSIZE * (k + 1) + gid] += -ak_1 * wk * inv_bk;
             }
 
-            coeff1[BLOCKSIZE * k + tid] = inv_bk;
-            coeff2[BLOCKSIZE * k + tid] = ak_1;
+            coeff1[BLOCKSIZE * k + gid] = inv_bk;
+            coeff2[BLOCKSIZE * k + gid] = ak_1;
 
             if(k < (BLOCKDIM - 1))
             {
@@ -181,31 +153,31 @@ __global__ void solve_fused_wvmt_kernel(int m,
         {
             const T det = static_cast<T>(1) / (bk * bk_1 - ak_1 * ck);
 
-            const T wk   = w[BLOCKSIZE * k + tid];
-            const T wk_1 = w[BLOCKSIZE * (k + 1) + tid];
-            const T vk   = v[BLOCKSIZE * k + tid];
-            const T vk_1 = v[BLOCKSIZE * (k + 1) + tid];
+            const T wk   = w[BLOCKSIZE * k + gid];
+            const T wk_1 = w[BLOCKSIZE * (k + 1) + gid];
+            const T vk   = v[BLOCKSIZE * k + gid];
+            const T vk_1 = v[BLOCKSIZE * (k + 1) + gid];
 
-            w[BLOCKSIZE * k + tid]  = (bk_1 * wk - ck * wk_1) * det;
-            v[BLOCKSIZE * k + tid]  = (bk_1 * vk - ck * vk_1) * det;
-            mt[BLOCKSIZE * k + tid] = -ck * ck_1 * det;
+            w[BLOCKSIZE * k + gid]  = (bk_1 * wk - ck * wk_1) * det;
+            v[BLOCKSIZE * k + gid]  = (bk_1 * vk - ck * vk_1) * det;
+            mt[BLOCKSIZE * k + gid] = -ck * ck_1 * det;
 
-            set_pivoting_to_2x2(&pivot_mask[tid], k);
+            set_pivoting_to_2x2(&local_pivot_mask, k);
 
             if(k < (BLOCKDIM - 1))
             {
-                w[BLOCKSIZE * (k + 1) + tid]  = (-ak_1 * wk + bk * wk_1) * det;
-                v[BLOCKSIZE * (k + 1) + tid]  = (-ak_1 * vk + bk * vk_1) * det;
-                mt[BLOCKSIZE * (k + 1) + tid] = bk * ck_1 * det;
+                w[BLOCKSIZE * (k + 1) + gid]  = (-ak_1 * wk + bk * wk_1) * det;
+                v[BLOCKSIZE * (k + 1) + gid]  = (-ak_1 * vk + bk * vk_1) * det;
+                mt[BLOCKSIZE * (k + 1) + gid] = bk * ck_1 * det;
 
-                set_pivoting_to_2x2(&pivot_mask[tid], k + 1);
+                set_pivoting_to_2x2(&local_pivot_mask, k + 1);
             }
 
             T bk_2 = static_cast<T>(0);
 
             if(k < (BLOCKDIM - 2))
             {
-                w[BLOCKSIZE * (k + 2) + tid] += -(-ak_1 * ak_2 * wk + ak_2 * bk * wk_1) * det;
+                w[BLOCKSIZE * (k + 2) + gid] += -(-ak_1 * ak_2 * wk + ak_2 * bk * wk_1) * det;
             }
 
             // |bk   ck  ||xk  |   |rhsk   |
@@ -213,11 +185,11 @@ __global__ void solve_fused_wvmt_kernel(int m,
             //
             //inv = 1 / (bk * bk_1 - ak_1 * ck) |bk_1 -ck  |
             //                                  |-ak_1  bk |
-            coeff1[BLOCKSIZE * k + tid] = bk_1 * det;
-            coeff2[BLOCKSIZE * k + tid] = ck * det;
-            coeff3[BLOCKSIZE * k + tid] = ak_2;
-            coeff4[BLOCKSIZE * k + tid] = -ak_1 * det;
-            coeff5[BLOCKSIZE * k + tid] = bk * det;
+            coeff1[BLOCKSIZE * k + gid] = bk_1 * det;
+            coeff2[BLOCKSIZE * k + gid] = ck * det;
+            coeff3[BLOCKSIZE * k + gid] = ak_2;
+            coeff4[BLOCKSIZE * k + gid] = -ak_1 * det;
+            coeff5[BLOCKSIZE * k + gid] = bk * det;
 
             if(k < (BLOCKDIM - 2))
             {
@@ -230,51 +202,219 @@ __global__ void solve_fused_wvmt_kernel(int m,
         }
     }
 
+    pivot_mask[gid] = local_pivot_mask;
+
     assert(k == BLOCKDIM);
     // at this point k = BLOCKDIM. Could just set k = BLOCKDIM - 1 here
     k--;
 
-    k -= get_pivoting(pivot_mask[tid], k);
+    k -= get_pivoting(local_pivot_mask, k);
 
     // backward solve (M^T * w = w, M^T * v = v, and M^T * rhs = rhs)
     while(k >= 0)
     {
-        if(get_pivoting(pivot_mask[tid], k) == 1)
+        if(get_pivoting(local_pivot_mask, k) == 1)
         {
-            const T tmp = mt[BLOCKSIZE * k + tid];
+            const T tmp = mt[BLOCKSIZE * k + gid];
 
-            w[BLOCKSIZE * k + tid] += -tmp * w[BLOCKSIZE * (k + 1) + tid];
-            v[BLOCKSIZE * k + tid] += -tmp * v[BLOCKSIZE * (k + 1) + tid];
+            w[BLOCKSIZE * k + gid] += -tmp * w[BLOCKSIZE * (k + 1) + gid];
+            v[BLOCKSIZE * k + gid] += -tmp * v[BLOCKSIZE * (k + 1) + gid];
 
             k -= 1;
         }
         else
         {
-            const T tmp1 = mt[BLOCKSIZE * k + tid];
-            const T tmp2 = mt[BLOCKSIZE * (k - 1) + tid];
+            const T tmp1 = mt[BLOCKSIZE * k + gid];
+            const T tmp2 = mt[BLOCKSIZE * (k - 1) + gid];
 
-            w[BLOCKSIZE * k + tid] += -tmp1 * w[BLOCKSIZE * (k + 1) + tid];
-            w[BLOCKSIZE * (k - 1) + tid] += -tmp2 * w[BLOCKSIZE * (k + 1) + tid];
-            v[BLOCKSIZE * k + tid] += -tmp1 * v[BLOCKSIZE * (k + 1) + tid];
-            v[BLOCKSIZE * (k - 1) + tid] += -tmp2 * v[BLOCKSIZE * (k + 1) + tid];
+            w[BLOCKSIZE * k + gid] += -tmp1 * w[BLOCKSIZE * (k + 1) + gid];
+            w[BLOCKSIZE * (k - 1) + gid] += -tmp2 * w[BLOCKSIZE * (k + 1) + gid];
+            v[BLOCKSIZE * k + gid] += -tmp1 * v[BLOCKSIZE * (k + 1) + gid];
+            v[BLOCKSIZE * (k - 1) + gid] += -tmp2 * v[BLOCKSIZE * (k + 1) + gid];
 
             k -= 2;
         }
     }
 }
 
+// template <uint32_t BLOCKSIZE, uint32_t BLOCKDIM, typename T>
+// __global__ void solve_fused_wvmt_kernel(int m,
+//                                         const T* __restrict__ lower,
+//                                         const T* __restrict__ main,
+//                                         const T* __restrict__ upper,
+//                                         T* __restrict__ coeff1,
+//                                         T* __restrict__ coeff2,
+//                                         T* __restrict__ coeff3,
+//                                         T* __restrict__ coeff4,
+//                                         T* __restrict__ coeff5,
+//                                         T* __restrict__ w,
+//                                         T* __restrict__ v,
+//                                         T* __restrict__ mt,
+//                                         int* __restrict__ pivot_mask)
+// {
+//     static_assert(BLOCKDIM >= 2);
+//     static_assert(BLOCKDIM % 2 == 0);
+//     static_assert(BLOCKSIZE % 2 == 0);
+
+//     const int tid = threadIdx.x;
+
+//     __shared__ T slower[BLOCKSIZE * BLOCKDIM];
+//     __shared__ T smain[BLOCKSIZE * BLOCKDIM];
+//     __shared__ T supper[BLOCKSIZE * BLOCKDIM];
+
+//     for(int i = tid; i < BLOCKSIZE * BLOCKDIM; i += BLOCKSIZE)
+//     {
+//         slower[i] = (i < m) ? lower[i] : static_cast<T>(0);
+//         smain[i]  = (i < m) ? main[i] : static_cast<T>(1);
+//         supper[i] = (i < m) ? upper[i] : static_cast<T>(0);
+//     }
+
+//     __syncthreads();
+
+//     // LBMT solve
+//     T bk = smain[BLOCKDIM * tid];
+
+//     w[tid]                              = slower[BLOCKDIM * tid];
+//     v[BLOCKSIZE * (BLOCKDIM - 1) + tid] = supper[BLOCKDIM * tid + (BLOCKDIM - 1)];
+
+//     int k = 0;
+//     while(k < BLOCKDIM)
+//     {
+//         T ck   = supper[BLOCKDIM * tid + k];
+//         T ck_1 = (k < (BLOCKDIM - 1)) ? supper[BLOCKDIM * tid + (k + 1)] : static_cast<T>(0);
+//         T bk_1 = (k < (BLOCKDIM - 1)) ? smain[BLOCKDIM * tid + (k + 1)] : static_cast<T>(0);
+//         T ak_1 = (k < (BLOCKDIM - 1)) ? slower[BLOCKDIM * tid + (k + 1)] : static_cast<T>(0);
+//         T ak_2 = (k < (BLOCKDIM - 2)) ? slower[BLOCKDIM * tid + (k + 2)] : static_cast<T>(0);
+
+//         // decide whether we should use 1x1 or 2x2 pivoting using Bunch-Kaufman
+//         // pivoting criteria
+//         const bool use_1x1_pivot = bunch_kaufman_criterion(ak_1, ak_2, bk, bk_1, ck, ck_1);
+
+//         // 1x1 pivoting
+//         if(use_1x1_pivot || k == (BLOCKDIM - 1))
+//         {
+//             const T inv_bk = static_cast<T>(1) / bk;
+
+//             const T wk = w[BLOCKSIZE * k + tid];
+//             const T vk = v[BLOCKSIZE * k + tid];
+
+//             w[BLOCKSIZE * k + tid]  = wk * inv_bk;
+//             v[BLOCKSIZE * k + tid]  = vk * inv_bk;
+//             mt[BLOCKSIZE * k + tid] = ck * inv_bk;
+
+//             set_pivoting_to_1x1(&pivot_mask[tid], k);
+
+//             if(k < (BLOCKDIM - 1))
+//             {
+//                 w[BLOCKSIZE * (k + 1) + tid] += -ak_1 * wk * inv_bk;
+//             }
+
+//             coeff1[BLOCKSIZE * k + tid] = inv_bk;
+//             coeff2[BLOCKSIZE * k + tid] = ak_1;
+
+//             if(k < (BLOCKDIM - 1))
+//             {
+//                 bk_1 = bk_1 - ak_1 * ck * inv_bk;
+//             }
+
+//             bk = bk_1;
+
+//             k += 1;
+//         }
+//         else
+//         {
+//             const T det = static_cast<T>(1) / (bk * bk_1 - ak_1 * ck);
+
+//             const T wk   = w[BLOCKSIZE * k + tid];
+//             const T wk_1 = w[BLOCKSIZE * (k + 1) + tid];
+//             const T vk   = v[BLOCKSIZE * k + tid];
+//             const T vk_1 = v[BLOCKSIZE * (k + 1) + tid];
+
+//             w[BLOCKSIZE * k + tid]  = (bk_1 * wk - ck * wk_1) * det;
+//             v[BLOCKSIZE * k + tid]  = (bk_1 * vk - ck * vk_1) * det;
+//             mt[BLOCKSIZE * k + tid] = -ck * ck_1 * det;
+
+//             set_pivoting_to_2x2(&pivot_mask[tid], k);
+
+//             if(k < (BLOCKDIM - 1))
+//             {
+//                 w[BLOCKSIZE * (k + 1) + tid]  = (-ak_1 * wk + bk * wk_1) * det;
+//                 v[BLOCKSIZE * (k + 1) + tid]  = (-ak_1 * vk + bk * vk_1) * det;
+//                 mt[BLOCKSIZE * (k + 1) + tid] = bk * ck_1 * det;
+
+//                 set_pivoting_to_2x2(&pivot_mask[tid], k + 1);
+//             }
+
+//             T bk_2 = static_cast<T>(0);
+
+//             if(k < (BLOCKDIM - 2))
+//             {
+//                 w[BLOCKSIZE * (k + 2) + tid] += -(-ak_1 * ak_2 * wk + ak_2 * bk * wk_1) * det;
+//             }
+
+//             // |bk   ck  ||xk  |   |rhsk   |
+//             // |ak_1 bk_1||xk_1| = |rhsk _1|
+//             //
+//             //inv = 1 / (bk * bk_1 - ak_1 * ck) |bk_1 -ck  |
+//             //                                  |-ak_1  bk |
+//             coeff1[BLOCKSIZE * k + tid] = bk_1 * det;
+//             coeff2[BLOCKSIZE * k + tid] = ck * det;
+//             coeff3[BLOCKSIZE * k + tid] = ak_2;
+//             coeff4[BLOCKSIZE * k + tid] = -ak_1 * det;
+//             coeff5[BLOCKSIZE * k + tid] = bk * det;
+
+//             if(k < (BLOCKDIM - 2))
+//             {
+//                 bk_2 = smain[BLOCKDIM * tid + k + 2];
+//                 bk_2 = bk_2 - ak_2 * bk * ck_1 * det;
+//             }
+
+//             bk = bk_2;
+//             k += 2;
+//         }
+//     }
+
+//     assert(k == BLOCKDIM);
+//     // at this point k = BLOCKDIM. Could just set k = BLOCKDIM - 1 here
+//     k--;
+
+//     k -= get_pivoting(pivot_mask[tid], k);
+
+//     // backward solve (M^T * w = w, M^T * v = v, and M^T * rhs = rhs)
+//     while(k >= 0)
+//     {
+//         if(get_pivoting(pivot_mask[tid], k) == 1)
+//         {
+//             const T tmp = mt[BLOCKSIZE * k + tid];
+
+//             w[BLOCKSIZE * k + tid] += -tmp * w[BLOCKSIZE * (k + 1) + tid];
+//             v[BLOCKSIZE * k + tid] += -tmp * v[BLOCKSIZE * (k + 1) + tid];
+
+//             k -= 1;
+//         }
+//         else
+//         {
+//             const T tmp1 = mt[BLOCKSIZE * k + tid];
+//             const T tmp2 = mt[BLOCKSIZE * (k - 1) + tid];
+
+//             w[BLOCKSIZE * k + tid] += -tmp1 * w[BLOCKSIZE * (k + 1) + tid];
+//             w[BLOCKSIZE * (k - 1) + tid] += -tmp2 * w[BLOCKSIZE * (k + 1) + tid];
+//             v[BLOCKSIZE * k + tid] += -tmp1 * v[BLOCKSIZE * (k + 1) + tid];
+//             v[BLOCKSIZE * (k - 1) + tid] += -tmp2 * v[BLOCKSIZE * (k + 1) + tid];
+
+//             k -= 2;
+//         }
+//     }
+// }
+
 template <uint32_t BLOCKSIZE, uint32_t BLOCKDIM, uint32_t NCOLS, typename T>
 __forceinline__ __device__ void reduced_system_solver_device(T* __restrict__ S_w,
                                              T* __restrict__ S_v,
-                                             T* __restrict__ S_rhs,
-                                             T* __restrict__ shared_w,
-                                             T* __restrict__ shared_v,
-                                             T* __restrict__ shared_rhs)
+                                             T* __restrict__ S_rhs)
 {
     const int tid = threadIdx.x;
     const int bid = blockIdx.x;
 
-    //while(stride < BLOCKSIZE)
     for(int stride = 2; stride < BLOCKSIZE; stride*=2)
     {
         // Need to solve the following system of equations:
@@ -327,17 +467,6 @@ __forceinline__ __device__ void reduced_system_solver_device(T* __restrict__ S_w
         }
         __syncthreads();
 
-        // if(stride == 4)
-        // {
-        //     shared_w[tid] = S_w[tid];
-        //     shared_w[BLOCKSIZE + tid] = S_w[BLOCKSIZE + tid];
-        //     shared_v[tid] = S_v[tid];
-        //     shared_v[BLOCKSIZE + tid] = S_v[BLOCKSIZE + tid];
-        //     shared_rhs[tid] = S_rhs[tid];
-        //     shared_rhs[BLOCKSIZE + tid] = S_rhs[BLOCKSIZE + tid];
-        // }
-        // __syncthreads();
-
         if(tid < BLOCKSIZE / stride)
         {
             const int index = stride * (2 * tid);
@@ -376,17 +505,6 @@ __forceinline__ __device__ void reduced_system_solver_device(T* __restrict__ S_w
             }
         }
         __syncthreads();
-
-        // if(stride == 4)
-        // {
-        //     shared_w[tid] = S_w[tid];
-        //     shared_w[BLOCKSIZE + tid] = S_w[BLOCKSIZE + tid];
-        //     shared_v[tid] = S_v[tid];
-        //     shared_v[BLOCKSIZE + tid] = S_v[BLOCKSIZE + tid];
-        //     shared_rhs[tid] = S_rhs[tid];
-        //     shared_rhs[BLOCKSIZE + tid] = S_rhs[BLOCKSIZE + tid];
-        // }
-        // __syncthreads();
     }
 
     constexpr int stride = BLOCKSIZE;
@@ -427,82 +545,78 @@ __forceinline__ __device__ void reduced_system_solver_device(T* __restrict__ S_w
 }
 
 template <uint32_t BLOCKSIZE, uint32_t BLOCKDIM, uint32_t NCOLS, typename T>
-__global__ void reduced_system_solver_kernel(int m,
-                                             const T* __restrict__ w,
-                                             const T* __restrict__ v,
-                                             const T* __restrict__ B,
-                                             T* __restrict__ X,
-                                             T* __restrict__ shared_w,
-                                             T* __restrict__ shared_v,
-                                             T* __restrict__ shared_rhs)
+__forceinline__ __device__ void reduced_system_solver_v2_device(T* __restrict__ S_w,
+                                                            T* __restrict__ S_v,
+                                                            T* __restrict__ S_rhs)
 {
-    const int tid = threadIdx.x;
-    const int bid = blockIdx.x;
+    static_assert(BLOCKSIZE >= 2 && (BLOCKSIZE & (BLOCKSIZE - 1)) == 0);
 
-    T rhs_reg[BLOCKDIM * NCOLS];
-    for(int c = 0; c < NCOLS; c++)
+    const uint32_t tid = threadIdx.x;
+
+    for(uint32_t stride = 2; stride <= BLOCKSIZE; stride *= 2)
     {
-        for(int i = 0; i < BLOCKDIM; i++)
+        const uint32_t offset = tid & (stride - 1);
+        const uint32_t right = 2 * (tid - offset) + stride;
+        const uint32_t left = right - 1;
+
+        if(offset == 0)
         {
-            rhs_reg[BLOCKDIM * c + i] = (BLOCKDIM * tid + i < m)
-                                            ? B[BLOCKDIM * tid + i + m * (NCOLS * bid + c)]
-                                            : static_cast<T>(0);
-        }
-    }
+            const T v1b = S_v[left];
+            const T w2t = S_w[right];
+            const T det = static_cast<T>(1) / (static_cast<T>(1) - w2t * v1b);
 
-    // Solve reduced system
-    __shared__ T S_w[2 * BLOCKSIZE];
-    __shared__ T S_v[2 * BLOCKSIZE];
-    __shared__ T S_rhs[2 * BLOCKSIZE * NCOLS];
-
-    S_w[2 * tid] = w[tid];
-    S_w[2 * tid + 1] = w[BLOCKSIZE * (BLOCKDIM - 1) + tid];
-    S_v[2 * tid] = v[tid];
-    S_v[2 * tid + 1] = v[BLOCKSIZE * (BLOCKDIM - 1) + tid];
-
-    for(int c = 0; c < NCOLS; c++)
-    {
-        S_rhs[2 * BLOCKSIZE * c + 2 * tid] = rhs_reg[BLOCKDIM * c + 0];
-        S_rhs[2 * BLOCKSIZE * c + 2 * tid + 1] = rhs_reg[BLOCKDIM * c + (BLOCKDIM - 1)];
-    }
-    __syncthreads();
-
-    // shared_w[tid] = S_w[tid];
-    // shared_w[BLOCKSIZE + tid] = S_w[BLOCKSIZE + tid];
-    // shared_v[tid] = S_v[tid];
-    // shared_v[BLOCKSIZE + tid] = S_v[BLOCKSIZE + tid];
-    // shared_rhs[tid] = S_rhs[tid];
-    // shared_rhs[BLOCKSIZE + tid] = S_rhs[BLOCKSIZE + tid];
-    // __syncthreads();
-
-    reduced_system_solver_device<BLOCKSIZE, BLOCKDIM, NCOLS>(S_w, S_v, S_rhs, shared_w, shared_v, shared_rhs);
-
-    __syncthreads();
-
-    // shared_w[tid] = S_w[tid];
-    // shared_w[BLOCKSIZE + tid] = S_w[BLOCKSIZE + tid];
-    // shared_v[tid] = S_v[tid];
-    // shared_v[BLOCKSIZE + tid] = S_v[BLOCKSIZE + tid];
-    // shared_rhs[tid] = S_rhs[tid];
-    // shared_rhs[BLOCKSIZE + tid] = S_rhs[BLOCKSIZE + tid];
-    // __syncthreads();
-
-    for(int c = 0; c < NCOLS; c++)
-    {
-        rhs_reg[BLOCKDIM * c + 0] = S_rhs[2 * BLOCKSIZE * c + 2 * tid];
-        rhs_reg[BLOCKDIM * c + (BLOCKDIM - 1)] = S_rhs[2 * BLOCKSIZE * c + 2 * tid + 1];
-    }
-
-    // Transpose back
-    for(int c = 0; c < NCOLS; c++)
-    {
-        for(int i = 0; i < BLOCKDIM; i++)
-        {
-            if((BLOCKDIM * tid + i) < m)
+            for(uint32_t c = 0; c < NCOLS; ++c)
             {
-                X[BLOCKDIM * tid + i + m * (NCOLS * bid + c)] = rhs_reg[BLOCKDIM * c + i];
+                T* rhs = S_rhs + 2 * BLOCKSIZE * c;
+                const T tmp1 = rhs[left];
+                const T tmp2 = rhs[right];
+
+                rhs[left] = (tmp1 - v1b * tmp2) * det;
+                rhs[right] = (tmp2 - w2t * tmp1) * det;
+            }
+
+            if(stride < BLOCKSIZE)
+            {
+                const T w1b = S_w[left];
+                const T v2t = S_v[right];
+
+                S_w[left] = det * w1b;
+                S_w[right] = -det * (w2t * w1b);
+                S_v[left] = -det * (v1b * v2t);
+                S_v[right] = det * v2t;
             }
         }
+
+        __syncthreads();
+
+        if(offset != 0)
+        {
+            const uint32_t i = left - offset;
+            const uint32_t j = right + offset;
+            const T v1t = S_v[i];
+            const T w2b = S_w[j];
+
+            for(uint32_t c = 0; c < NCOLS; ++c)
+            {
+                T* rhs = S_rhs + 2 * BLOCKSIZE * c;
+                rhs[i] = rhs[i] - v1t * rhs[right];
+                rhs[j] = rhs[j] - w2b * rhs[left];
+            }
+
+            if(stride < BLOCKSIZE)
+            {
+                S_w[i] = S_w[i] - v1t * S_w[right];
+                S_v[j] = S_v[j] - w2b * S_v[left];
+                S_w[j] = -w2b * S_w[left];
+                S_v[i] = -v1t * S_v[right];
+            }
+        }
+
+        // if(stride < BLOCKSIZE)
+        // {
+        //     __syncthreads();
+        // }
+        __syncthreads();
     }
 }
 
@@ -529,12 +643,12 @@ __global__ void solve_fused_rhs_kernel(int m,
     const int tid = threadIdx.x;
     const int bid = blockIdx.x;
 
-    T rhs_reg[BLOCKDIM * NCOLS];
+    T rhs_reg[NCOLS][BLOCKDIM];
     for(int c = 0; c < NCOLS; c++)
     {
         for(int i = 0; i < BLOCKDIM; i++)
         {
-            rhs_reg[BLOCKDIM * c + i] = (BLOCKDIM * tid + i < m)
+            rhs_reg[c][i] = (BLOCKDIM * tid + i < m)
                                             ? B[BLOCKDIM * tid + i + m * (NCOLS * bid + c)]
                                             : static_cast<T>(0);
         }
@@ -553,13 +667,13 @@ __global__ void solve_fused_rhs_kernel(int m,
             // L * B * x = y
             for(int c = 0; c < NCOLS; c++)
             {
-                const T rhsk = rhs_reg[BLOCKDIM * c + k] * inv_bk;
+                const T rhsk = rhs_reg[c][k] * inv_bk;
 
-                rhs_reg[BLOCKDIM * c + k] = rhsk;
+                rhs_reg[c][k] = rhsk;
 
                 if(k < (BLOCKDIM - 1))
                 {
-                    rhs_reg[BLOCKDIM * c + (k + 1)] += -(ak_1 * rhsk);
+                    rhs_reg[c][(k + 1)] += -(ak_1 * rhsk);
                 }
             }
 
@@ -582,15 +696,15 @@ __global__ void solve_fused_rhs_kernel(int m,
             // L * B * x = y
             for(int c = 0; c < NCOLS; c++)
             {
-                const T rhsk   = rhs_reg[BLOCKDIM * c + k];
-                const T rhsk_1 = rhs_reg[BLOCKDIM * c + k + 1];
+                const T rhsk   = rhs_reg[c][k];
+                const T rhsk_1 = rhs_reg[c][k + 1];
 
-                rhs_reg[BLOCKDIM * c + k]     = (bk_1_det * rhsk - ck_det * rhsk_1);
-                rhs_reg[BLOCKDIM * c + k + 1] = (nak_1_det * rhsk + bk_det * rhsk_1);
+                rhs_reg[c][k]     = (bk_1_det * rhsk - ck_det * rhsk_1);
+                rhs_reg[c][k + 1] = (nak_1_det * rhsk + bk_det * rhsk_1);
 
                 if(k < (BLOCKDIM - 2))
                 {
-                    rhs_reg[BLOCKDIM * c + k + 2]
+                    rhs_reg[c][k + 2]
                         += -(nak_1_det * ak_2 * rhsk + ak_2 * bk_det * rhsk_1);
                 }
             }
@@ -614,7 +728,7 @@ __global__ void solve_fused_rhs_kernel(int m,
 
             for(int c = 0; c < NCOLS; c++)
             {
-                rhs_reg[BLOCKDIM * c + k] += -tmp * rhs_reg[BLOCKDIM * c + k + 1];
+                rhs_reg[c][k] += -tmp * rhs_reg[c][k + 1];
             }
 
             k -= 1;
@@ -626,8 +740,8 @@ __global__ void solve_fused_rhs_kernel(int m,
 
             for(int c = 0; c < NCOLS; c++)
             {
-                rhs_reg[BLOCKDIM * c + k] += -tmp1 * rhs_reg[BLOCKDIM * c + k + 1];
-                rhs_reg[BLOCKDIM * c + k - 1] += -tmp2 * rhs_reg[BLOCKDIM * c + k + 1];
+                rhs_reg[c][k] += -tmp1 * rhs_reg[c][k + 1];
+                rhs_reg[c][k - 1] += -tmp2 * rhs_reg[c][k + 1];
             }
 
             k -= 2;
@@ -646,12 +760,13 @@ __global__ void solve_fused_rhs_kernel(int m,
 
     for(int c = 0; c < NCOLS; c++)
     {
-        S_rhs[2 * BLOCKSIZE * c + 2 * tid] = rhs_reg[BLOCKDIM * c + 0];
-        S_rhs[2 * BLOCKSIZE * c + 2 * tid + 1] = rhs_reg[BLOCKDIM * c + (BLOCKDIM - 1)];
+        S_rhs[2 * BLOCKSIZE * c + 2 * tid] = rhs_reg[c][0];
+        S_rhs[2 * BLOCKSIZE * c + 2 * tid + 1] = rhs_reg[c][(BLOCKDIM - 1)];
     }
     __syncthreads();
 
-    reduced_system_solver_device<BLOCKSIZE, BLOCKDIM, NCOLS>(S_w, S_v, S_rhs, (T*)nullptr, (T*)nullptr, (T*)nullptr);
+    // reduced_system_solver_device<BLOCKSIZE, BLOCKDIM, NCOLS>(S_w, S_v, S_rhs);
+    reduced_system_solver_v2_device<BLOCKSIZE, BLOCKDIM, NCOLS>(S_w, S_v, S_rhs);
     __syncthreads();
 
     // Backward solve
@@ -659,15 +774,10 @@ __global__ void solve_fused_rhs_kernel(int m,
     T x2[NCOLS];
     for(int c = 0; c < NCOLS; c++)
     {
-        rhs_reg[BLOCKDIM * c + 0]            = S_rhs[2 * BLOCKSIZE * c + 2 * tid];
-        rhs_reg[BLOCKDIM * c + (BLOCKDIM - 1)] = S_rhs[2 * BLOCKSIZE * c + 2 * tid + 1];
+        rhs_reg[c][0]            = S_rhs[2 * BLOCKSIZE * c + 2 * tid];
+        rhs_reg[c][(BLOCKDIM - 1)] = S_rhs[2 * BLOCKSIZE * c + 2 * tid + 1];
 
         // backward solve (S * x = rhs)
-        // const T tmp1
-        //     = __shfl_sync(0xFFFFFFFF, rhs_reg[BLOCKDIM * c + (BLOCKDIM - 1)], tid - 1, BLOCKSIZE);
-        // const T tmp2 = __shfl_sync(0xFFFFFFFF, rhs_reg[BLOCKDIM * c + 0], tid + 1, BLOCKSIZE);
-        // x1[c]   = (tid >= 1) ? tmp1 : static_cast<T>(0);
-        // x2[c]   = (tid < (BLOCKSIZE - 1)) ? tmp2 : static_cast<T>(0);
         x1[c] = (tid >= 1) ? S_rhs[2 * BLOCKSIZE * c + 2 * (tid - 1) + 1] : static_cast<T>(0);
         x2[c] = (tid < (BLOCKSIZE - 1)) ? S_rhs[2 * BLOCKSIZE * c + 2 * (tid + 1)] : static_cast<T>(0);
     }
@@ -679,7 +789,7 @@ __global__ void solve_fused_rhs_kernel(int m,
 
         for(int c = 0; c < NCOLS; c++)
         {
-            rhs_reg[BLOCKDIM * c + j] = rhs_reg[BLOCKDIM * c + j] - wj * x1[c] - vj * x2[c];
+            rhs_reg[c][j] = rhs_reg[c][j] - wj * x1[c] - vj * x2[c];
         }
     }
 
@@ -690,7 +800,7 @@ __global__ void solve_fused_rhs_kernel(int m,
         {
             if((BLOCKDIM * tid + i) < m)
             {
-                X[BLOCKDIM * tid + i + m * (NCOLS * bid + c)] = rhs_reg[BLOCKDIM * c + i];
+                X[BLOCKDIM * tid + i + m * (NCOLS * bid + c)] = rhs_reg[c][i];
             }
         }
     }

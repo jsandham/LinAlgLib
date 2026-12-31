@@ -145,7 +145,7 @@ namespace linalg
     {
         ROUTINE_TRACE("tridiagonal_partial_pivoting_solver_dispatch");
 
-        if(m <= 2048)
+        if(m <= 8192)
         {
             tridiagonal_spike_solver_small(m,
                                            n,

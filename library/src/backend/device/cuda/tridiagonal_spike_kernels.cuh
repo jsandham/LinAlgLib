@@ -456,7 +456,7 @@ __device__ void LBMT_solve_rhs_device(int m_pad,
 
             if(k < (BLOCKDIM - 2))
             {
-                bk_2 = main_ptr[BLOCKSIZE * NCOLS * (k + 2) + tid];
+                bk_2 = main_ptr[BLOCKSIZE * (k + 2) + tid];
                 bk_2 = bk_2 - ak_2 * bk * ck_1 * det;
             }
 

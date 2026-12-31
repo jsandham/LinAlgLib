@@ -155,8 +155,8 @@ linalg::tridiagonal_solver<T>::tridiagonal_solver(int m, int n, pivoting_strateg
             pivot_data.S_B[level].resize(S_size * n);
 
             // Only used a final level
-            pivot_data.scratch[level].resize(64 * 32 * 8);
-            pivot_data.mask[level].resize(64);
+            pivot_data.scratch[level].resize(256 * 32 * 8);
+            pivot_data.mask[level].resize(256);
 
             std::cout << "level: " << level << " current_m: " << current_m << " m_pad: " << m_pad
                       << " S_size: " << S_size << std::endl;
